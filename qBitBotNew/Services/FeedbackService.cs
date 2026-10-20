@@ -133,6 +133,14 @@ public sealed partial class FeedbackService(
         return await db.Feedback.AnyAsync(f => f.ChannelId == id, ct);
     }
 
+    public async Task<bool> HasUserInvokedInChannelAsync(ulong channelId, ulong userId, CancellationToken ct = default)
+    {
+        var channel = channelId.ToDbId();
+        var user = userId.ToDbId();
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.Feedback.AnyAsync(f => f.ChannelId == channel && f.UserId == user, ct);
+    }
+
     public async Task<string?> GetThoughtSummaryAsync(ulong botMessageId, CancellationToken ct = default)
     {
         try

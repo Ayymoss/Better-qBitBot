@@ -30,7 +30,7 @@ Secrets go in user-secrets (dev) or environment variables (prod). Config section
 |---|---|---|
 | @mention the bot | `MessageCreateHandler.HandleDirectMention` | 50 msgs around invocation, 12h window, all users |
 | @mention + reply to someone | `MessageCreateHandler.HandleInvocationOnBehalf` | Same, with replied-to msg as anchor |
-| Any message (reply, @mention or plain) in a thread the bot has answered in | `MessageCreateHandler.HandleThreadConversation` | Whole thread (last 100 msgs) + its starter message, as real user/assistant turns; conversation prompt-cached |
+| Reply to the bot or @mention in a thread the bot has answered in; or a plain message there from someone already in the conversation (invoked the bot in that thread, or the user an on-behalf thread was started for) that isn't a reply to / mention of another human and isn't emoji-only (`IsThreadFollowUpAsync`) | `MessageCreateHandler.HandleThreadConversation` | Whole thread (last 100 msgs) + its starter message, as real user/assistant turns; conversation prompt-cached |
 | Reply to bot's message outside a bot thread | `MessageCreateHandler.HandleReplyToBot` | Walks `ReferencedMessage` (Discord only nests one level, so usually just the bot's last answer) |
 | `/qbit <question>` slash command | `QBitCommands.Ask` | Question text only |
 | Right-click → "Ask qBitBot" | `QBitCommands.AskFromMessage` | Target message content + attachments |

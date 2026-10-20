@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -76,13 +77,16 @@ public sealed partial class MessageCreateHandler(
             }
         }
 
-        // Check if this is a direct @mention of the bot
-        // Inside a thread the bot has previously responded in, every user message continues
-        // the conversation — @mention or not. Threads spawned by an earlier invocation are
-        // purpose-built for one issue, so we don't require the mention there.
+        // Inside a thread the bot has previously responded in, a message continues the
+        // conversation without an @mention when it comes from someone already in it. Threads
+        // spawned by an earlier invocation are purpose-built for one issue, but people also talk
+        // to each other there, and those messages aren't for the bot.
         if (await IsBotThreadAsync(message, ct))
         {
-            await HandleThreadConversation(message, ct);
+            if (IsBotMentioned(message, botUserId) || await IsThreadFollowUpAsync(message, ct))
+                await HandleThreadConversation(message, ct);
+            else
+                LogThreadMessageSkipped(message.Id, message.Author.Id);
             return;
         }
 
@@ -266,6 +270,31 @@ public sealed partial class MessageCreateHandler(
     private async Task<bool> IsBotThreadAsync(Message message, CancellationToken ct) =>
         await IsThreadChannelAsync(message, ct)
         && await feedbackService.HasBotRespondedInChannelAsync(message.ChannelId, ct);
+
+    // An un-pinged message in a bot thread is a follow-up only if it isn't aimed at another
+    // human, has some text or an image, and comes from someone in the conversation: a user who
+    // has invoked the bot in this thread, or the person an on-behalf thread was started for.
+    // Skipped messages still appear as user turns in the next request's thread history.
+    private async Task<bool> IsThreadFollowUpAsync(Message message, CancellationToken ct)
+    {
+        var authorId = message.Author.Id;
+
+        if (message.ReferencedMessage is { Author: { IsBot: false } repliedAuthor } && repliedAuthor.Id != authorId)
+            return false;
+        if (message.MentionedUsers.Any(u => !u.IsBot && u.Id != authorId))
+            return false;
+        if (!message.Attachments.Any() && !CustomEmojiRegex().Replace(message.Content, "").Any(char.IsLetterOrDigit))
+            return false;
+
+        if (await feedbackService.HasUserInvokedInChannelAsync(message.ChannelId, authorId, ct))
+            return true;
+
+        return await TryGetThreadStarterAsync(message, ct) is { } starter
+               && (starter.Author.Id == authorId || starter.ReferencedMessage?.Author.Id == authorId);
+    }
+
+    [GeneratedRegex(@"<a?:\w+:\d+>")]
+    private static partial Regex CustomEmojiRegex();
 
     private async Task HandleThreadConversation(Message message, CancellationToken ct = default)
     {
@@ -783,6 +812,9 @@ public sealed partial class MessageCreateHandler(
             LogErrorReplyFailed(replyEx);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Bot thread message {MessageId} from user {UserId} isn't addressed to the bot — skipped")]
+    private partial void LogThreadMessageSkipped(ulong messageId, ulong userId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to respond to message {MessageId} from user {UserId}")]
     private partial void LogResponseFailed(Exception ex, ulong messageId, ulong userId);
