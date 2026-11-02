@@ -263,6 +263,15 @@ public sealed partial class MessageCreateHandler(
         // Gather context from the invoking user's messages only
         var (conversation, attachments, question) = await GatherUserContext(message, message.Author.Id, ct: ct);
 
+        // Bare @mention in a quiet channel: no text, no recent messages, no images. Claude would only
+        // ask what the question is, so ask directly and skip the call and the thread.
+        var mentionText = message.Content.Replace($"<@{gatewayClient.Id}>", "").Trim();
+        if (mentionText.Length == 0 && conversation.Count == 1 && attachments.Count == 0)
+        {
+            await AskForQuestion(message, ct);
+            return;
+        }
+
         var responseChannelId = await EnsureThreadAsync(message, ct);
         await RespondWithConversation(message, responseChannelId, conversation, attachments, question, ct: ct);
     }
@@ -793,6 +802,23 @@ public sealed partial class MessageCreateHandler(
         }
     }
 
+    private async Task AskForQuestion(Message message, CancellationToken ct = default)
+    {
+        try
+        {
+            await restClient.SendMessageAsync(message.ChannelId, new MessageProperties
+            {
+                Content = "What do you need help with? @mention me again with your qBittorrent question in the same message, "
+                        + "or reply to the message you want me to look at.",
+                MessageReference = MessageReferenceProperties.Reply(message.Id)
+            }, null, ct);
+        }
+        catch (Exception ex)
+        {
+            LogAskForQuestionFailed(ex);
+        }
+    }
+
     private async Task SendErrorReply(ulong channelId, ulong replyToMessageId, string context, Exception ex, CancellationToken ct = default)
     {
         try
@@ -821,6 +847,9 @@ public sealed partial class MessageCreateHandler(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to send budget-exceeded notification")]
     private partial void LogBudgetNotificationFailed(Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to ask for a question after a bare mention")]
+    private partial void LogAskForQuestionFailed(Exception ex);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to create thread in channel {ChannelId} — falling back to in-channel reply")]
     private partial void LogThreadCreationFailed(Exception ex, ulong channelId);
