@@ -11,18 +11,18 @@ dotnet run --project qBitBotNew
 
 No test projects exist. The solution is single-project (`qBitBotNew.sln` → `qBitBotNew/qBitBotNew.csproj`).
 
-Docker: `docker build -t qbitbot .` (multi-stage .NET 10 build).
+Docker: `docker build -t qbitbot .` (multi-stage .NET 11 build).
 
 ## Configuration
 
 Secrets go in user-secrets (dev) or environment variables (prod). Config sections:
 - `Discord:Token` — Bot token (auto-bound by NetCord)
 - `Anthropic:ApiKey`, `Anthropic:Model`, `Anthropic:Effort`, `Anthropic:WebSearchEnabled`, `Anthropic:WebSearchMaxUses` — Claude API (official `Anthropic` NuGet SDK)
-- `Bot:CooldownSeconds` — Per-user rate limit
+- `Bot:DailyTurnBudget` — per-user requests in a sliding 24h window (default 20)
 
 ## Architecture
 
-**Discord bot** providing qBitTorrent support via Claude (Haiku 5.5). Built on .NET 10 with [NetCord](https://github.com/KubaZ2/NetCord) (alpha) for Discord and Serilog for logging.
+**Discord bot** providing qBitTorrent support via Claude (`Anthropic:Model`; appsettings default is Haiku 5.5, prod overrides it to Sonnet 5.5). Built on .NET 11 (C# 15) with [NetCord](https://github.com/KubaZ2/NetCord) (alpha) for Discord and Serilog for logging.
 
 ### Invocation paths (all require explicit user action)
 
@@ -38,7 +38,7 @@ Secrets go in user-secrets (dev) or environment variables (prod). Config section
 ### Request flow
 
 1. **Context assembly** — `GatherUserContext` fetches channel messages, formats as `[HH:mm] Name: text` with labeled sections (Primary question, Older context >2h, Recent context <2h) for first invocations. Bot threads use `GatherThreadConversation` instead (see below)
-2. **Claude call** — `ClaudeService.AskAsync` sends system prompt + context + base64 images (jpeg/png/gif/webp only) with adaptive thinking (summarized), `output_config.format` structured output, and optional basic web search. Returns `BotResponse` with intent classification (on_topic/piracy/off_topic), confidence, response text, resources, follow-ups, topic. `stop_reason: refusal` (Haiku 5.5 has no server-side fallback) and `pause_turn` map to `Result.Failure`.
+2. **Claude call** — `ClaudeService.AskAsync` sends system prompt + context + base64 images (jpeg/png/gif/webp only) + text attachments inline (`.txt`/`.log`/`.yml`/`.conf` etc., incl. Discord's auto `message.txt`; ≤1 MB, last 40k chars). Messages label attachments `[attached: image, file x.txt]` via `AttachmentInfo.Describe`. Uses adaptive thinking (summarized), `output_config.format` structured output, and optional basic web search. Returns `BotResponse` with intent classification (on_topic/piracy/off_topic), confidence, response text, resources, follow-ups, topic. `stop_reason: refusal` (Haiku 5.5 has no server-side fallback) and `pause_turn` map to `Result.Failure`.
 3. **Response formatting** — Builds Discord embeds color-coded by confidence (green/yellow/orange). Splits at 4096-char embed description limit on newline boundaries. Appends feedback buttons.
 4. **Typing indicator** — `EnterTypingScope` wraps all Claude calls for visual feedback during the API wait.
 
@@ -50,6 +50,7 @@ Secrets go in user-secrets (dev) or environment variables (prod). Config section
 - **Token stats** — Claude's `output_tokens` includes thinking, so `ThoughtTokens` is always 0 for Claude-era rows.
 - **Thread conversations** — in a bot thread, `GatherThreadConversation` rebuilds the thread as turns: starter message (plus the message it replied to, for on-behalf invocations), then each human message as a user turn and each bot answer (untitled answer embeds + the "I asked" follow-up questions) as an assistant turn. Placeholders and "Something went wrong" notices are skipped. Every turn must format identically across requests or the conversation cache misses — so names use `GlobalName ?? Username` (REST history has no nicknames) and the bot mention is stripped everywhere. Only images posted since the bot's last answer are re-sent. Known cache misses: a turn with images, threads past 100 messages, and the daily date change.
 - **Reply chain walking (non-thread)** — `HandleReplyToBot` follows `ReferencedMessage`; bot messages use embed descriptions (not `Content`), so the walker checks both.
+- **Silent off-topic follow-ups** — an un-pinged thread follow-up (`IsThreadFollowUpAsync`) classified off-topic/piracy gets no reply (placeholder deleted) but is still recorded, so it counts toward `DailyTurnBudget`. Pings and replies to the bot still get the terse rejection.
 - **No auto-response** — The bot previously auto-responded to new users via `MessageAggregatorService`. This was removed to avoid interjecting into normal conversation. The service file still exists but is not wired up.
 
 ## NetCord reference

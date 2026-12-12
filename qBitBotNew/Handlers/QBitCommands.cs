@@ -306,10 +306,7 @@ public sealed class QBitCommands(
             return;
         }
 
-        List<AttachmentInfo> attachments = message.Attachments
-            .Where(a => a.ContentType is not null)
-            .Select(a => new AttachmentInfo(a.Url, a.ContentType!))
-            .ToList();
+        List<AttachmentInfo> attachments = AttachmentInfo.FromAll(message.Attachments);
 
         var result = await claudeService.AskAsync([new ChatMessage("user", question)], attachments);
 
@@ -397,10 +394,7 @@ public sealed class QBitCommands(
             return;
         }
 
-        List<AttachmentInfo> attachments = message.Attachments
-            .Where(a => a.ContentType is not null)
-            .Select(a => new AttachmentInfo(a.Url, a.ContentType!))
-            .ToList();
+        List<AttachmentInfo> attachments = AttachmentInfo.FromAll(message.Attachments);
 
         var result = await claudeService.AskAsync([new ChatMessage("user", question)], attachments);
 

@@ -96,7 +96,7 @@ public sealed class GreetButtonHandler(
         List<string> contextParts =
         [
             $"[Primary question — this is the message the user wanted answered]:\n[{anchorTime}] {anchorName}: {anchor.Content}"
-              + (anchor.Attachments.Any() ? " [has attached image]" : "")
+              + AttachmentInfo.Describe(anchor.Attachments)
         ];
 
         if (contextMessages.Count > 0)
@@ -109,7 +109,7 @@ public sealed class GreetButtonHandler(
                 var content = m.Author.Id == gatewayClient.Id
                     ? m.Embeds.FirstOrDefault()?.Description ?? m.Content
                     : m.Content;
-                contextParts.Add($"[{time}] {name}: {content}{(m.Attachments.Any() ? " [has attached image]" : "")}");
+                contextParts.Add($"[{time}] {name}: {content}{AttachmentInfo.Describe(m.Attachments)}");
             }
         }
 
@@ -120,10 +120,7 @@ public sealed class GreetButtonHandler(
             new("user", "Answer the primary question from the context above.")
         ];
 
-        var attachments = anchor.Attachments
-            .Where(a => a.ContentType is not null)
-            .Select(a => new AttachmentInfo(a.Url, a.ContentType!))
-            .ToList();
+        var attachments = AttachmentInfo.FromAll(anchor.Attachments);
 
         // Spawn a thread on the anchor message so the answer stays out of the parent channel.
         var responseChannelId = channelId;

@@ -114,7 +114,9 @@ public sealed partial class ClaudeService(
         ## Conversation context
         Earlier turns may include your own previous answers as assistant turns. If the user is still stuck
         or asks again, explain it differently instead of repeating yourself word for word, but don't
-        drop a deciding test they haven't run yet in favour of new theories.
+        drop a deciding test they haven't run yet in favour of new theories. That holds while they're still
+        working on the problem. If they decline the test, say they're happy as things are, or move on to
+        a different question, accept that: mention once what the test would have settled, then drop it.
 
         If you find that an earlier answer of yours was wrong, correct it once, in the answer where you
         notice. Later answers build on the corrected view without announcing the correction again;
@@ -122,6 +124,13 @@ public sealed partial class ClaudeService(
 
         Channel messages are formatted "[HH:mm] Name: text". Answer the message marked [Primary question]
         when there is one, otherwise the final user turn; the rest is background.
+
+        Users can attach screenshots and text files, and messages note them as "[attached: ...]". You
+        see attached images directly, and a text file's contents appear in an "[Attached file ...]"
+        block. Attachments from before your last answer aren't sent again; that answer already covered
+        them. A file marked "(unreadable type)" never reached you: say you can't read that kind of file,
+        and if it's a config or log, ask for it pasted as text. If a user asks whether they can send a
+        screenshot, say yes.
 
         ## Thread topic
         Set `topic` to a short title (up to 80 characters) naming the user's actual problem; it becomes the
@@ -186,7 +195,7 @@ public sealed partial class ClaudeService(
 
     // Claude accepts only these image formats; anything else 400s the whole request.
     private static readonly HashSet<string> SupportedImageTypes =
-        new(StringComparer.OrdinalIgnoreCase) { "image/jpeg", "image/png", "image/gif", "image/webp" };
+        [with(StringComparer.OrdinalIgnoreCase), "image/jpeg", "image/png", "image/gif", "image/webp"];
 
     public async Task<Result<BotResponse>> AskAsync(List<ChatMessage> conversation, List<AttachmentInfo>? attachments = null, bool cacheConversation = false, CancellationToken ct = default)
     {
@@ -200,6 +209,7 @@ public sealed partial class ClaudeService(
         List<MessageParam> messages = [];
         var imagesAttached = 0;
         var imagesSkipped = 0;
+        var filesAttached = 0;
 
         // The API rejects a conversation that opens on an assistant turn (e.g. a reply chain
         // rooted at a bot message), so give it a user turn to hang off.
@@ -219,8 +229,25 @@ public sealed partial class ClaudeService(
                 LogProcessingAttachments(attachments.Count);
                 List<ContentBlockParam> blocks = [];
 
+                List<ContentBlockParam> fileBlocks = [];
                 foreach (var attachment in attachments)
                 {
+                    if (attachment.IsText)
+                    {
+                        if (await TryReadTextAttachmentAsync(attachment, ct) is { } fileBlock)
+                        {
+                            fileBlocks.Add(fileBlock);
+                            filesAttached++;
+                        }
+                        else
+                        {
+                            // The turn text still announces the file, so say it didn't arrive.
+                            fileBlocks.Add(new TextBlockParam { Text = $"[Attached file {attachment.FileName} couldn't be read]" });
+                            imagesSkipped++;
+                        }
+                        continue;
+                    }
+
                     if (!SupportedImageTypes.Contains(attachment.ContentType))
                     {
                         imagesSkipped++;
@@ -270,6 +297,8 @@ public sealed partial class ClaudeService(
                 // With no image left (non-images, oversized, failed downloads), send plain text
                 // so this turn renders identically when it reappears as history in the next
                 // request — otherwise the conversation cache would miss from here.
+                // Files go after images and before the message text, so the question reads last.
+                blocks.AddRange(fileBlocks);
                 if (blocks.Count > 0)
                 {
                     blocks.Add(new TextBlockParam { Text = text });
@@ -281,7 +310,7 @@ public sealed partial class ClaudeService(
             messages.Add(new MessageParam { Role = role, Content = text });
         }
 
-        LogSendingToClaude(messages.Count, imagesAttached, imagesSkipped);
+        LogSendingToClaude(messages.Count, imagesAttached, filesAttached, imagesSkipped);
 
         var parameters = new MessageCreateParams
         {
@@ -347,7 +376,7 @@ public sealed partial class ClaudeService(
             // Structured output returns no citations (the JSON is one uncited text block), so the
             // pages Claude searched are taken from the search result blocks instead.
             List<string> thoughtChunks = [];
-            HashSet<string> searchedUrls = new(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> searchedUrls = [with(StringComparer.OrdinalIgnoreCase)];
             var answer = new StringBuilder();
             foreach (var block in response.Content)
             {
@@ -424,7 +453,7 @@ public sealed partial class ClaudeService(
 
     private static List<string> RankResources(List<string> modelResources, HashSet<string> searchedUrls)
     {
-        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seen = [with(StringComparer.OrdinalIgnoreCase)];
         return modelResources
             .Where(url => !string.IsNullOrWhiteSpace(url) && seen.Add(NormalizeUrl(url)))
             .OrderByDescending(url => searchedUrls.Contains(NormalizeUrl(url)))
@@ -433,6 +462,46 @@ public sealed partial class ClaudeService(
     }
 
     private static string NormalizeUrl(string url) => url.Trim().TrimEnd('/');
+
+    // Pasted compose files, qBittorrent.conf and logs are a few KB; the caps keep a huge log from
+    // eating the context. Logs keep their tail, where the error usually is.
+    private const int MaxTextFileBytes = 1_000_000;
+    private const int MaxTextFileChars = 40_000;
+
+    private async Task<TextBlockParam?> TryReadTextAttachmentAsync(AttachmentInfo attachment, CancellationToken ct)
+    {
+        try
+        {
+            var bytes = await httpClient.GetByteArrayAsync(attachment.Url, ct);
+            var size = bytes.Length;
+            if (bytes.Length > MaxTextFileBytes)
+                bytes = bytes[^MaxTextFileBytes..];
+
+            // A NUL byte means a binary file with a text-looking name.
+            if (Array.IndexOf(bytes, (byte)0) >= 0)
+            {
+                LogSkippingNonImage(attachment.ContentType, attachment.Url);
+                return null;
+            }
+
+            var content = Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n");
+            var truncated = size > MaxTextFileBytes || content.Length > MaxTextFileChars;
+            if (content.Length > MaxTextFileChars)
+                content = content[^MaxTextFileChars..];
+
+            LogAttachedTextFile(attachment.FileName, size, truncated ? " (truncated to the end)" : "", attachment.Url);
+            var note = truncated ? $" (only the last {content.Length} characters)" : "";
+            return new TextBlockParam
+            {
+                Text = $"[Attached file {attachment.FileName}{note}]\n<file>\n{content}\n</file>"
+            };
+        }
+        catch (Exception ex)
+        {
+            LogDownloadAttachmentFailed(ex, attachment.Url);
+            return null;
+        }
+    }
 
     // Identifies the image format from its magic bytes; null when it isn't one Claude accepts.
     private static MediaType? SniffMediaType(ReadOnlySpan<byte> b)
@@ -475,8 +544,11 @@ public sealed partial class ClaudeService(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to download attachment: {Url}")]
     private partial void LogDownloadAttachmentFailed(Exception ex, string url);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Sending to Claude — {Turns} message(s), {Images} image(s) attached, {Skipped} skipped")]
-    private partial void LogSendingToClaude(int turns, int images, int skipped);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Sending to Claude — {Turns} message(s), {Images} image(s) attached, {Files} file(s) attached, {Skipped} skipped")]
+    private partial void LogSendingToClaude(int turns, int images, int files, int skipped);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Attached text file: {FileName}, {Size} bytes{Truncated} — {Url}")]
+    private partial void LogAttachedTextFile(string fileName, int size, string truncated, string url);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Claude returned empty text response")]
     private partial void LogEmptyResponse();

@@ -15,7 +15,7 @@ A Discord bot that provides automated qBitTorrent support using Claude (Haiku 5.
 
 ## Requirements
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (preview)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0)
 - A [Discord bot token](https://discord.com/developers/applications) with the following privileged intents enabled:
   - Message Content Intent
   - Server Members Intent

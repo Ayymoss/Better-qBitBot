@@ -63,7 +63,7 @@ public sealed partial class MessageCreateHandler(
                 // Inside a bot thread the whole thread is the conversation — Discord only nests
                 // one level of referenced_message, so the reply chain would lose most of it.
                 if (await IsBotThreadAsync(message, ct))
-                    await HandleThreadConversation(message, ct);
+                    await HandleThreadConversation(message, ct: ct);
                 else
                     await HandleReplyToBot(message, referenced, ct);
                 return;
@@ -83,8 +83,12 @@ public sealed partial class MessageCreateHandler(
         // to each other there, and those messages aren't for the bot.
         if (await IsBotThreadAsync(message, ct))
         {
-            if (IsBotMentioned(message, botUserId) || await IsThreadFollowUpAsync(message, ct))
-                await HandleThreadConversation(message, ct);
+            // An un-pinged follow-up that turns out off-topic gets no reply: the user may not have
+            // meant it for the bot, and a canned rejection on every chat line floods the thread.
+            if (IsBotMentioned(message, botUserId))
+                await HandleThreadConversation(message, ct: ct);
+            else if (await IsThreadFollowUpAsync(message, ct))
+                await HandleThreadConversation(message, isDirectInvocation: false, ct);
             else
                 LogThreadMessageSkipped(message.Id, message.Author.Id);
             return;
@@ -305,22 +309,27 @@ public sealed partial class MessageCreateHandler(
     [GeneratedRegex(@"<a?:\w+:\d+>")]
     private static partial Regex CustomEmojiRegex();
 
-    private async Task HandleThreadConversation(Message message, CancellationToken ct = default)
+    private async Task HandleThreadConversation(Message message, bool isDirectInvocation = true, CancellationToken ct = default)
     {
         var budget = await rateLimiterService.CheckBudgetAsync(message.Author.Id, ct);
         if (!budget.Allowed)
         {
-            await NotifyBudgetExceeded(message, budget, ct);
+            // Only notify when the bot was addressed; a notice per chat line would flood the thread.
+            if (isDirectInvocation)
+                await NotifyBudgetExceeded(message, budget, ct);
+            else
+                LogThreadMessageSkipped(message.Id, message.Author.Id);
             return;
         }
 
         await greetService.SuppressAsync(message.Author.Id, GreetSuppressionReason.Invoked, ct);
 
         var (conversation, attachments, question) = await GatherThreadConversation(message, ct);
-        await RespondWithConversation(message, message.ChannelId, conversation, attachments, question, cacheConversation: true, ct: ct);
+        await RespondWithConversation(message, message.ChannelId, conversation, attachments, question, isDirectInvocation, cacheConversation: true, ct: ct);
     }
 
     private const int MaxThreadHistory = 100;
+    private const int MaxAttachmentsPerRequest = 5;
 
     // Rebuilds a bot thread as real turns: the message the thread was started from, then every
     // human message as a user turn and every bot answer as an assistant turn, oldest first.
@@ -359,8 +368,11 @@ public sealed partial class MessageCreateHandler(
                 conversation.Add(new ChatMessage("user", starterTurn));
         }
 
-        // Images posted since the bot last answered haven't been seen yet; older ones were
-        // covered by an earlier answer and aren't worth re-sending on every follow-up.
+        // Attachments posted since the bot last answered haven't been seen yet; older ones were
+        // covered by an earlier answer and aren't worth re-sending on every follow-up. A silent
+        // off-topic skip leaves no bot turn, so it's recorded against the user's message id and
+        // anything at or below the newest recorded id counts as handled.
+        var handledUpTo = await feedbackService.GetLatestHandledMessageIdAsync(message.ChannelId, ct) ?? 0;
         List<AttachmentInfo> attachments = [];
         foreach (var m in history)
         {
@@ -378,13 +390,18 @@ public sealed partial class MessageCreateHandler(
             else if (!m.Author.IsBot && FormatThreadUserTurn(m) is { } userTurn)
             {
                 conversation.Add(new ChatMessage("user", userTurn));
-                attachments.AddRange(ExtractAttachments(m));
+                if (m.Id > handledUpTo)
+                    attachments.AddRange(ExtractAttachments(m));
             }
         }
 
         var question = FormatThreadUserTurn(message) ?? "(no text)";
         conversation.Add(new ChatMessage("user", question));
         attachments.AddRange(ExtractAttachments(message));
+
+        // Keep the newest few, so a burst of uploads can't balloon a single request.
+        if (attachments.Count > MaxAttachmentsPerRequest)
+            attachments.RemoveRange(0, attachments.Count - MaxAttachmentsPerRequest);
 
         return (conversation, attachments, question);
     }
@@ -411,12 +428,12 @@ public sealed partial class MessageCreateHandler(
     private string? FormatThreadUserTurn(RestMessage m)
     {
         var text = m.Content.Replace($"<@{gatewayClient.Id}>", "").Trim();
-        var hasImage = m.Attachments.Any();
-        if (text.Length == 0 && !hasImage)
+        var hasAttachment = m.Attachments.Any();
+        if (text.Length == 0 && !hasAttachment)
             return null;
 
         var name = m.Author.GlobalName ?? m.Author.Username;
-        return $"[{m.CreatedAt:HH:mm}] {name}: {text}{(hasImage ? " [has attached image]" : "")}";
+        return $"[{m.CreatedAt:HH:mm}] {name}: {text}{AttachmentInfo.Describe(m.Attachments)}";
     }
 
     // The answer embeds (untitled), plus the follow-up questions the bot asked. Resources and
@@ -520,7 +537,7 @@ public sealed partial class MessageCreateHandler(
         {
             var name = GetDisplayName(anchorMessage.Author);
             var time = anchorMessage.CreatedAt.ToString("HH:mm");
-            contextParts.Add($"[Primary question — this is the message the bot was invoked on]:\n[{time}] {name}: {anchorMessage.Content}{(anchorMessage.Attachments.Any() ? " [has attached image]" : "")}");
+            contextParts.Add($"[Primary question — this is the message the bot was invoked on]:\n[{time}] {name}: {anchorMessage.Content}{AttachmentInfo.Describe(anchorMessage.Attachments)}");
         }
 
         var olderMessages = channelMessages.Where(m => now - m.CreatedAt >= recentThreshold).ToList();
@@ -592,7 +609,7 @@ public sealed partial class MessageCreateHandler(
             return $"[{time}] qBitBot (you): {content}";
         }
         var name = GetDisplayName(m.Author);
-        return $"[{time}] {name}: {m.Content}{(m.Attachments.Any() ? " [has attached image]" : "")}";
+        return $"[{time}] {name}: {m.Content}{AttachmentInfo.Describe(m.Attachments)}";
     }
 
     private static string GetDisplayName(User author) =>
@@ -606,21 +623,27 @@ public sealed partial class MessageCreateHandler(
 
         // Post a placeholder right away so the user sees the bot has accepted the question
         // while Claude runs. The placeholder gets edited in-place with the final response.
+        // No placeholder for un-pinged follow-ups: most turn out to be chatter that gets no reply,
+        // and a placeholder posted then deleted per message is a visible flash and a Discord send
+        // that counts against the rate limit. The typing indicator still shows while Claude runs.
         RestMessage? placeholder = null;
-        try
+        if (isDirectInvocation)
         {
-            var placeholderProps = new MessageProperties
+            try
             {
-                Embeds = [EmbedResponseFormatter.BuildPlaceholderEmbed()]
-            };
-            if (sameChannel)
-                placeholderProps.MessageReference = MessageReferenceProperties.Reply(message.Id);
-            placeholder = await restClient.SendMessageAsync(targetChannelId, placeholderProps, null, ct);
-        }
-        catch (Exception ex)
-        {
-            LogPlaceholderSendFailed(ex);
-            // Fall through — we can still try to send the final response even without a placeholder.
+                var placeholderProps = new MessageProperties
+                {
+                    Embeds = [EmbedResponseFormatter.BuildPlaceholderEmbed()]
+                };
+                if (sameChannel)
+                    placeholderProps.MessageReference = MessageReferenceProperties.Reply(message.Id);
+                placeholder = await restClient.SendMessageAsync(targetChannelId, placeholderProps, null, ct);
+            }
+            catch (Exception ex)
+            {
+                LogPlaceholderSendFailed(ex);
+                // Fall through — we can still try to send the final response even without a placeholder.
+            }
         }
 
         try
@@ -637,14 +660,18 @@ public sealed partial class MessageCreateHandler(
 
             var botResponse = result.Value;
 
-            // Rejection: edit placeholder to the rejection embed. Still persisted so it
-            // counts toward the daily turn budget.
+            // Rejection: edit placeholder to the rejection embed, or stay silent when the bot
+            // wasn't addressed directly. Persisted either way so it counts toward the daily turn
+            // budget; a silent one is keyed on the user's message id, which is unique like a real
+            // bot message id and marks that message's attachments as handled.
             if (!botResponse.ShouldRespond)
             {
                 if (!isDirectInvocation)
                 {
-                    if (placeholder is not null)
-                        await TryDeletePlaceholder(targetChannelId, placeholder.Id, ct);
+                    await feedbackService.RecordResponseAsync(
+                        botResponse, prompt, message.Id,
+                        targetChannelId, message.Author.Id, message.GuildId, ct);
+                    LogSilentRejection(message.Id, message.Author.Id, botResponse.Intent);
                     return;
                 }
 
@@ -772,10 +799,7 @@ public sealed partial class MessageCreateHandler(
         message.MentionedUsers.Any(u => u.Id == botUserId);
 
     private static List<AttachmentInfo> ExtractAttachments(RestMessage message) =>
-        message.Attachments
-            .Where(a => a.ContentType is not null)
-            .Select(a => new AttachmentInfo(a.Url, a.ContentType!))
-            .ToList();
+        AttachmentInfo.FromAll(message.Attachments);
 
     private async Task NotifyBudgetExceeded(Message message, BudgetCheck budget, CancellationToken ct = default)
     {
@@ -841,6 +865,9 @@ public sealed partial class MessageCreateHandler(
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Bot thread message {MessageId} from user {UserId} isn't addressed to the bot — skipped")]
     private partial void LogThreadMessageSkipped(ulong messageId, ulong userId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Un-pinged thread message {MessageId} from user {UserId} classified {Intent} — no reply posted")]
+    private partial void LogSilentRejection(ulong messageId, ulong userId, string intent);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to respond to message {MessageId} from user {UserId}")]
     private partial void LogResponseFailed(Exception ex, ulong messageId, ulong userId);

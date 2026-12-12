@@ -133,6 +133,17 @@ public sealed partial class FeedbackService(
         return await db.Feedback.AnyAsync(f => f.ChannelId == id, ct);
     }
 
+    // Newest message id the bot has recorded a response for in this channel: its answer, or the
+    // user's message for a silent off-topic skip. Snowflakes grow over time, so anything at or
+    // below it has already been handled.
+    public async Task<ulong?> GetLatestHandledMessageIdAsync(ulong channelId, CancellationToken ct = default)
+    {
+        var id = channelId.ToDbId();
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var latest = await db.Feedback.Where(f => f.ChannelId == id).MaxAsync(f => (long?)f.BotMessageId, ct);
+        return latest is { } l ? unchecked((ulong)l) : null;
+    }
+
     public async Task<bool> HasUserInvokedInChannelAsync(ulong channelId, ulong userId, CancellationToken ct = default)
     {
         var channel = channelId.ToDbId();
