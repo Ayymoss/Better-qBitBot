@@ -9,23 +9,23 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Anthropic" Version="12.54.0"/>
-        <PackageReference Include="NetCord" Version="1.0.0-beta.28"/>
-        <PackageReference Include="NetCord.Services" Version="1.0.0-beta.28"/>
-        <PackageReference Include="NetCord.Hosting" Version="1.0.0-beta.28"/>
-        <PackageReference Include="NetCord.Hosting.Services" Version="1.0.0-beta.28"/>
-        <PackageReference Include="NetCord.Hosting.AspNetCore" Version="1.0.0-beta.28"/>
-        <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1"/>
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1"/>
+        <PackageReference Include="Anthropic" Version="13.20.0" />
+        <PackageReference Include="NetCord" Version="1.0.0-beta.32" />
+        <PackageReference Include="NetCord.Services" Version="1.0.0-beta.32" />
+        <PackageReference Include="NetCord.Hosting" Version="1.0.0-beta.32" />
+        <PackageReference Include="NetCord.Hosting.Services" Version="1.0.0-beta.32" />
+        <PackageReference Include="NetCord.Hosting.AspNetCore" Version="1.0.0-beta.32" />
+        <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Serilog.AspNetCore" Version="11.0.1"/>
+        <PackageReference Include="Serilog.AspNetCore" Version="11.0.1" />
     </ItemGroup>
 
     <ItemGroup>
-        <Content Include="appsettings.json" CopyToOutputDirectory="PreserveNewest"/>
+        <Content Include="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
 </Project>

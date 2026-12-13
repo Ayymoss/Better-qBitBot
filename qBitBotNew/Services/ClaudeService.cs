@@ -214,17 +214,17 @@ public sealed partial class ClaudeService(
         // The API rejects a conversation that opens on an assistant turn (e.g. a reply chain
         // rooted at a bot message), so give it a user turn to hang off.
         if (conversation.Count > 0 && conversation[0].Role is "assistant")
-            messages.Add(new MessageParam { Role = Role.User, Content = "(Continuing an earlier conversation.)" });
+            messages.Add(new UserMessageParam { Content = "(Continuing an earlier conversation.)" });
 
         for (var i = 0; i < conversation.Count; i++)
         {
             var turn = conversation[i];
-            var role = turn.Role is "assistant" ? Role.Assistant : Role.User;
+            var isAssistant = turn.Role is "assistant";
             // Empty text blocks are a 400 — happens when someone pings the bot with only an image.
             var text = string.IsNullOrWhiteSpace(turn.Content) ? "(no text)" : turn.Content;
 
             // Attach images to the last user message
-            if (i == conversation.Count - 1 && role == Role.User && attachments is { Count: > 0 })
+            if (i == conversation.Count - 1 && !isAssistant && attachments is { Count: > 0 })
             {
                 LogProcessingAttachments(attachments.Count);
                 List<ContentBlockParam> blocks = [];
@@ -302,12 +302,14 @@ public sealed partial class ClaudeService(
                 if (blocks.Count > 0)
                 {
                     blocks.Add(new TextBlockParam { Text = text });
-                    messages.Add(new MessageParam { Role = role, Content = blocks });
+                    messages.Add(new UserMessageParam { Content = blocks });
                     continue;
                 }
             }
 
-            messages.Add(new MessageParam { Role = role, Content = text });
+            messages.Add(isAssistant
+                ? new AssistantMessageParam { Content = text }
+                : new UserMessageParam { Content = text });
         }
 
         LogSendingToClaude(messages.Count, imagesAttached, filesAttached, imagesSkipped);
