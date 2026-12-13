@@ -10,13 +10,13 @@ public sealed class RateLimiterService(
     IDbContextFactory<AppDbContext> dbFactory,
     IOptions<BotConfig> config)
 {
-    // userId → the slot-open time their last over-budget notice announced. In memory only:
+    // userId → when they may next be sent an over-budget notice. In memory only:
     // a restart costs at most one extra notice per capped user.
     private readonly Dictionary<ulong, DateTimeOffset> _noticeSentUntil = [];
 
     /// <summary>
-    /// True for the first over-budget ping in a capped stretch; false for every later one until
-    /// the announced slot has opened, so spamming mentions gets one notice instead of one each.
+    /// True for the first over-budget ping in an hour (or until a slot opens, if sooner); false
+    /// for the rest, so spamming mentions gets one notice instead of one each.
     /// </summary>
     public bool TryClaimBudgetNotice(ulong userId, DateTimeOffset? resetAt)
     {
@@ -25,7 +25,10 @@ public sealed class RateLimiterService(
         {
             if (_noticeSentUntil.TryGetValue(userId, out var existing) && existing > now)
                 return false;
-            _noticeSentUntil[userId] = resetAt ?? now.AddHours(1);
+            // At most one notice an hour, sooner if a slot opens first, so someone retrying hours
+            // later is told again how long is left rather than met with silence.
+            var hourOut = now.AddHours(1);
+            _noticeSentUntil[userId] = resetAt is { } r && r < hourOut ? r : hourOut;
             return true;
         }
     }
