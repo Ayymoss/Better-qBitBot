@@ -93,9 +93,10 @@ public static class EmbedResponseFormatter
     {
         var answerColor = GetConfidenceColor(result.Confidence);
 
-        var answerText = result.Confidence is ConfidenceLevel.Low
-            ? "I'm not entirely sure about this, but here are some resources that might help:"
-            : result.Response.Replace("\\n", "\n");
+        // Low confidence usually means "diagnosing, here's a test", so the answer is still worth showing.
+        var answerText = result.Response.Replace("\\n", "\n");
+        if (result.Confidence is ConfidenceLevel.Low)
+            answerText = $"*Not certain, so check this before changing anything.*\n\n{answerText}";
 
         List<EmbedProperties> trailing = [];
 
