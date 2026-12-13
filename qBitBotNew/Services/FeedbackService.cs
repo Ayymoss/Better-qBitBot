@@ -8,6 +8,7 @@ namespace qBitBotNew.Services;
 
 public sealed partial class FeedbackService(
     IDbContextFactory<AppDbContext> dbFactory,
+    RateLimiterService rateLimiter,
     ILogger<FeedbackService> logger)
 {
     public async Task RecordResponseAsync(
@@ -45,6 +46,11 @@ public sealed partial class FeedbackService(
         {
             // Persistence failures must not break the bot's ability to reply — log and move on.
             LogPersistResponseFailed(ex, botMessageId);
+        }
+        finally
+        {
+            // Recorded (or failed to): the in-flight hold on this user's budget is done either way.
+            rateLimiter.ReleaseReservation(userId);
         }
     }
 

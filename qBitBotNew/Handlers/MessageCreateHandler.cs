@@ -803,6 +803,12 @@ public sealed partial class MessageCreateHandler(
 
     private async Task NotifyBudgetExceeded(Message message, BudgetCheck budget, CancellationToken ct = default)
     {
+        if (!rateLimiterService.TryClaimBudgetNotice(message.Author.Id, budget.ResetAt))
+        {
+            LogBudgetNoticeSuppressed(message.Author.Id);
+            return;
+        }
+
         try
         {
             var resetIn = budget.ResetAt.HasValue
@@ -874,6 +880,9 @@ public sealed partial class MessageCreateHandler(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to send budget-exceeded notification")]
     private partial void LogBudgetNotificationFailed(Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Budget notice already sent to {UserId}; ignoring ping")]
+    private partial void LogBudgetNoticeSuppressed(ulong userId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to ask for a question after a bare mention")]
     private partial void LogAskForQuestionFailed(Exception ex);
